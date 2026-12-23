@@ -165,7 +165,7 @@ class ExportTest {
             }
             wait("typeof exportNative === 'function' && window.Native", 30)
             // The file picker needs a real tap.
-            js("\$('file').scrollIntoView({block:'center'})")
+            js("\$('file').scrollIntoView({block:'end'})")
             SystemClock.sleep(500)
             val at = js("(()=>{const r=\$('file').getBoundingClientRect();return (r.left+40)*devicePixelRatio+','+(r.top+r.height/2)*devicePixelRatio})()")
                 .trim('"').split(",").map { it.toFloat() }
