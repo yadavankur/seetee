@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import androidx.annotation.OptIn
+import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
@@ -40,7 +41,7 @@ class Exporter(private val context: Context) {
             if (to != null) baseUs += (to - from) * 1000
             EditedMediaItem.Builder(
                 MediaItem.Builder().setUri(video).setClippingConfiguration(clip.build()).build(),
-            ).setEffects(Effects(ImmutableList.of(), ImmutableList.of(OverlayEffect(ImmutableList.of(overlay))))).build()
+            ).setEffects(Effects(emptyList(), listOf<Effect>(OverlayEffect(ImmutableList.of(overlay))))).build()
         }
         val composition = Composition.Builder(listOf(EditedMediaItemSequence(items)))
             // Patches are plain colours, so HDR video is exported as standard range.
