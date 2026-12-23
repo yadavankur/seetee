@@ -14,6 +14,7 @@ import android.net.Uri
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Log
+import android.view.InputDevice
 import android.view.MotionEvent
 import androidx.test.core.app.ActivityScenario
 import androidx.test.espresso.intent.Intents
@@ -107,11 +108,12 @@ class ExportTest {
         Log.i("SeeteeTest", note)
         // Kept: original frames 30..149 and 210..239.
         assertEquals(note, 150, got.size)
-        assertEquals(note, 15, first(80, 90, red))
+        // A patch appears one frame early on purpose (see showing()), so nothing slips out before it.
+        assertEquals(note, 14, first(80, 90, red))
         assertEquals(note, 74, last(80, 90, red))
         assertEquals(note, 75, first(330, 90, red))
         assertEquals(note, 104, last(330, 90, red))
-        assertEquals(note, 135, first(480, 250, green))
+        assertEquals(note, 134, first(480, 250, green))
         assertEquals(note, 149, last(480, 250, green))
         // Nothing from the removed seconds 5 and 6 is in the export.
         val levels = got.map { Color.green(it.getPixel(600, 20)) }
@@ -170,9 +172,16 @@ class ExportTest {
             var x = 0f
             var y = 0f
             s.onActivity { val o = IntArray(2); it.web.getLocationOnScreen(o); x = o[0] + at[0]; y = o[1] + at[1] }
+            js("addEventListener('pointerdown', e => window.tapped = e.target.id + ' ' + e.clientX + ',' + e.clientY)")
             val down = SystemClock.uptimeMillis()
-            inst.sendPointerSync(MotionEvent.obtain(down, down, MotionEvent.ACTION_DOWN, x, y, 0))
-            inst.sendPointerSync(MotionEvent.obtain(down, down + 60, MotionEvent.ACTION_UP, x, y, 0))
+            fun touch(action: Int, at: Long) = MotionEvent.obtain(down, at, action, x, y, 0).also {
+                it.source = InputDevice.SOURCE_TOUCHSCREEN
+                inst.uiAutomation.injectInputEvent(it, true)
+            }
+            touch(MotionEvent.ACTION_DOWN, down)
+            touch(MotionEvent.ACTION_UP, down + 60)
+            SystemClock.sleep(2000)
+            Log.i("SeeteeTest", "tap $x,$y landed on ${js("window.tapped")}; intents ${Intents.getIntents()}; page ${js("\$('msg').textContent + ' ' + \$('file').files.length + ' ' + v.readyState + ' ' + (v.error && v.error.message)")}")
             wait("ready && fpsNote !== 'detecting'", 60)
             Log.i("SeeteeTest", "page: ${js("\$('msg').textContent")} ${js("navigator.userAgent")}")
             js("""polys.push({pts:[{x:64,y:36},{x:192,y:36},{x:192,y:144},{x:64,y:144}],keys:[{t:0,x:0,y:0}],start:0,end:Infinity,
