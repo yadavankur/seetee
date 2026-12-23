@@ -1,0 +1,66 @@
+name: Android app
+
+on:
+  push:
+    branches: [main, "android*"]
+    paths: ["index.html", "android/**", ".github/workflows/android.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: android } }
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with: { distribution: temurin, java-version: "17" }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: "8.9" }
+      - name: Build name
+        run: |
+          v=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)
+          echo "BUILD_NAME=polygon-censor-$v-$(TZ=Australia/Sydney date +%Y-%m-%d-%H%M)" >> "$GITHUB_ENV"
+      - run: |
+          gradle assembleRelease --stacktrace
+          cp app/build/outputs/apk/release/app-release.apk "$BUILD_NAME.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.BUILD_NAME }}
+          path: android/${{ env.BUILD_NAME }}.apk
+
+  # Runs real exports on an Android emulator and checks the result frame by frame.
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with: { distribution: temurin, java-version: "17" }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: "8.9" }
+      - name: Make test clips
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+          d=android/app/src/androidTest/assets; mkdir -p $d
+          ffmpeg -v error -f lavfi -i "color=c=black:s=640x360:r=30:d=10,geq=lum='16+floor(T+0.001)*20':cb=128:cr=128" \
+            -f lavfi -i "sine=440:d=10" -c:v libx264 -pix_fmt yuv420p -g 30 -c:a aac $d/wide.mp4
+          ffmpeg -v error -display_rotation 90 -i $d/wide.mp4 -c copy $d/rotated.mp4 \
+            || ffmpeg -y -v error -i $d/wide.mp4 -c copy -metadata:s:v:0 rotate=90 $d/rotated.mp4
+          ffprobe -v error -show_streams $d/rotated.mp4 | grep -i rotat
+      - name: Allow the emulator to use KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          working-directory: android
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          script: |
+            adb logcat -c
+            gradle connectedDebugAndroidTest --stacktrace || (adb logcat -d | grep -E "SeeteeTest|TestRunner|AndroidRuntime|ExportException|Transformer" | tail -150; exit 1)
+            adb logcat -d | grep SeeteeTest

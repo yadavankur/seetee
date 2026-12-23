@@ -401,8 +401,9 @@ function download(blob, name) {
 $('saveJson').onclick = () => {
   if (!ready || exporting) return say('Choose a video first.');
   if (drawing) return say('Tap Finish first.');
-  download(new Blob([JSON.stringify(project(), null, 1)], {type: 'application/json'}),
-    vfile.name.replace(/\.[^.]*$/, '') + '.censor.json');
+  const text = JSON.stringify(project(), null, 1), name = vfile.name.replace(/\.[^.]*$/, '') + '.censor.json';
+  if (window.Native) return say(Native.saveProject(name, text));
+  download(new Blob([text], {type: 'application/json'}), name);
   say('Project file saved. It holds your edits, not the video.');
 };
 $('loadJson').onclick = () => {
@@ -723,6 +724,30 @@ addEventListener('keydown', e => {
   if (e.code === 'Space') { e.preventDefault(); toggle(); }
 });
 
+// ---- Android app: Kotlin does the export and reports back through these. ----
+let nativeDone = null;
+window.nativeProgress = n => { if (exporting) say(`Exporting ${n}%. You can leave the app while it runs.`); };
+window.nativeResult = text => { if (nativeDone) nativeDone(text); };
+async function exportNative(segs) {
+  const controls = [...document.querySelectorAll('button,input,select')];
+  v.pause();
+  exporting = true;
+  controls.forEach(b => b.disabled = true);
+  $('cancel').disabled = false;
+  stopExport = () => Native.cancelExport();
+  say('Starting export...');
+  const text = await new Promise(ok => {
+    nativeDone = ok;
+    Native.startExport(JSON.stringify({...project(), fps, segments: segs.map(g => ({a: g.a, b: open(g.b)}))}));
+  });
+  nativeDone = stopExport = null;
+  exporting = false;
+  controls.forEach(b => b.disabled = false);
+  $('cancel').disabled = true;
+  refresh();
+  say(text);
+}
+
 $('cancel').onclick = () => { if (stopExport) stopExport(); };
 $('export').onclick = async () => {
   if (!ready || exporting) return;
@@ -730,6 +755,8 @@ $('export').onclick = async () => {
   if (!polys.length && !cuts.length && !trimA && trimB === Infinity) return say('Draw a polygon, trim or cut first.');
   const segs = segments();
   if (!segs.length) return say('Your trims and cuts remove the whole video.');
+  if (fpsNote === 'detecting') return say('Still checking the frame rate. Try again in a moment.');
+  if (window.Native) return exportNative(segs);
   if (!window.MediaRecorder || !c.captureStream) return say('This browser cannot export. Try Chrome.');
   const controls = [...document.querySelectorAll('button,input,select')];
   let stream, audio, visibility, lock, cancelled = false, result = '';
@@ -830,7 +857,7 @@ $('export').onclick = async () => {
         if (finished) return;
         if (held || v.paused && !v.ended) return next();
         const t = meta ? meta.mediaTime : v.currentTime;
-        if (t + 0.5 / fps >= seg.b - 1e-3) return finish();
+        if (t + 0.95 / fps >= seg.b) return finish();
         last = meta ? t + 1 / fps - 0.001 : t;
         paint(last);
         begin();
