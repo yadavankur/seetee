@@ -11,7 +11,17 @@ main{max-width:800px;margin:auto;padding:0 10px 40px}
 .top{position:sticky;top:0;background:#16181d;padding:8px 0;z-index:2;border-bottom:1px solid #343a46}
 canvas{display:block;max-width:100%;max-height:42vh;margin:auto;background:#000;touch-action:none}
 video{position:fixed;width:1px;height:1px;opacity:0;pointer-events:none}
-#bar{height:6px;margin:10px 0 0;border-radius:3px;background:#343a46}
+#bar{position:relative;margin:10px 0 0;border-radius:3px;background:#343a46;overflow:hidden;min-height:6px}
+#bar .row{position:relative;height:6px}
+#bar .row i{position:absolute;top:1px;bottom:1px;background:#8a6a3f;border-radius:2px}
+#bar .row.sel i{background:#ffb454}
+#bar b{position:absolute;top:0;bottom:0;background:repeating-linear-gradient(45deg,#a33 0 4px,#611 4px 8px);opacity:.85}
+#chips{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}
+#chips button{width:auto;min-width:52px;display:flex;align-items:center;justify-content:center;gap:6px}
+#chips span{width:14px;height:14px;border-radius:50%;border:1px solid #fff}
+.cut{display:grid;grid-template-columns:1fr 1fr 52px;gap:8px;margin:8px 0}
+.hint{font-size:13px;color:#99a;margin:4px 0}
+[hidden]{display:none!important}
 #seek{width:100%;height:36px;margin:0}
 .info{display:flex;justify-content:space-between;font-size:14px}
 .g{display:grid;gap:8px;margin:8px 0}
@@ -61,14 +71,15 @@ input[type=color]{width:100%;height:46px;border:0;background:none;padding:0}
   </label>
 </div>
 
-<h2>Polygon</h2>
+<h2>Polygons</h2>
+<div id="chips"></div>
 <div class="g g3">
-  <button id="draw">Draw</button>
+  <button id="draw">Draw new</button>
   <button id="undoPt">Undo point</button>
-  <button id="clear">Clear</button>
+  <button id="clear">Delete</button>
 </div>
 
-<h2>Censor time (seconds or m:ss)</h2>
+<h2>Censor time<span class="who"></span> (seconds or m:ss)</h2>
 <div class="g g2">
   <label>Start<input type="text" id="start" value="0:00.00"></label>
   <label>End<input type="text" id="end" placeholder="End of video"></label>
@@ -76,7 +87,7 @@ input[type=color]{width:100%;height:46px;border:0;background:none;padding:0}
   <button id="endNow">End = now</button>
 </div>
 
-<h2>Nudge (tap or hold)</h2>
+<h2>Nudge<span class="who"></span> (tap or hold)</h2>
 <div class="g g3">
   <span></span><button class="big" data-x="0" data-y="-1">Up</button><span></span>
   <button class="big" data-x="-1" data-y="0">Left</button>
@@ -89,7 +100,7 @@ input[type=color]{width:100%;height:46px;border:0;background:none;padding:0}
 </div>
 <button id="undoN">Undo nudge</button>
 
-<h2>Look</h2>
+<h2>Look<span class="who"></span></h2>
 <div class="g g2">
   <input type="color" id="col" value="#c68c6a" aria-label="Skin colour">
   <button id="pick">Pick from video</button>
@@ -97,7 +108,30 @@ input[type=color]{width:100%;height:46px;border:0;background:none;padding:0}
   <label>Shading<input type="range" id="shade" min="0" max="40" value="12"></label>
 </div>
 
-<h2>Save</h2>
+<h2>Trim and cut (seconds or m:ss)</h2>
+<div class="g g2">
+  <label>Trim start<input type="text" id="trimA" value="0:00.00"></label>
+  <label>Trim end<input type="text" id="trimB" placeholder="End of video"></label>
+  <button id="trimANow">Trim start = now</button>
+  <button id="trimBNow">Trim end = now</button>
+</div>
+<div class="g g2">
+  <button id="cutBtn">Start cut here</button>
+  <button id="skip" class="on">Preview: skip cuts</button>
+</div>
+<div id="cuts"></div>
+<p class="hint" id="keep"></p>
+
+<h2>Project</h2>
+<p class="hint" id="saved">Work is saved in this browser. Choose the same video again to get it back.</p>
+<div class="g g3">
+  <button id="saveJson">Save file</button>
+  <button id="loadJson">Load file</button>
+  <button id="wipe">Start over</button>
+</div>
+<input type="file" id="jsonFile" accept=".json,application/json" hidden>
+
+<h2>Export</h2>
 <div class="g g2">
   <button id="export" class="big">Export</button>
   <button id="cancel" class="big" disabled>Cancel</button>
@@ -108,14 +142,18 @@ input[type=color]{width:100%;height:46px;border:0;background:none;padding:0}
 <script>
 const $ = id => document.getElementById(id);
 const v = $('v'), c = $('c'), ctx = c.getContext('2d', {willReadFrequently: true});
-let pts = [], keys = [], history = [], start = 0, end = Infinity;
+// Each polygon: {pts, keys, start, end, col, block, shade, smooth, hist}. Times are seconds.
+let polys = [], sel = -1, trimA = 0, trimB = Infinity, cuts = [], cutFrom = null, skipCuts = true;
+let vfile = null, saveKey = null, lastSaved = '';
+const cur = () => polys[sel];
 let ready = false, drawing = false, picking = false, exporting = false;
+let exportSeg = null, exportPos = 0;
 let drag = -1, seeking = false, url, actx, src, stopExport;
 let fps = 30, fpsNote = 'default', fpsRun = 0;
 
 // Frame rate for the +/-1f buttons. Browsers do not expose it, so Auto watches
 // which frames the video presents during a short muted play, then returns to where it was.
-async function detectFps() {
+async function detectFps(quiet) {
   const run = ++fpsRun;
   if ($('fps').value !== 'auto') { fps = +$('fps').value; fpsNote = 'chosen'; return; }
   if (!v.requestVideoFrameCallback) { fps = 30; fpsNote = 'default'; return; }
@@ -155,7 +193,7 @@ async function detectFps() {
     fps = common[0] || Math.round(est * 100) / 100;
     fpsNote = 'detected';
   } else { fps = 30; fpsNote = 'default'; }
-  if (!exporting) say(`Frame rate for ±1f: ${fps} fps (${fpsNote}). Change it under Video if wrong.`);
+  if (!exporting && !quiet) say(`Frame rate for ±1f: ${fps} fps (${fpsNote}). Change it under Video if wrong.`);
 }
 $('fps').onchange = () => {
   if ($('fps').value === 'auto') detectFps();
@@ -182,34 +220,222 @@ function parse(s) {
   return s.split(':').reduce((a, b) => a * 60 + +b, 0);
 }
 
-function showRange() {
-  $('start').value = fmt(start);
-  $('end').value = end === Infinity ? '' : fmt(end);
-  if (!ready || pts.length < 3 || drawing) return $('bar').style.background = '#343a46';
-  const a = start / v.duration * 100, b = Math.min(end, v.duration) / v.duration * 100;
-  $('bar').style.background =
-    `linear-gradient(90deg,#343a46 ${a}%,#e5a04c ${a}% ${b}%,#343a46 ${b}%)`;
+const pct = t => Math.min(t, v.duration) / v.duration * 100;
+
+// Parts of the video that stay after trimming and cutting. The last part keeps
+// b = Infinity when nothing is trimmed off the end, so export runs to the real end.
+function segments() {
+  const out = [], stop = Math.min(trimB, v.duration);
+  let at = trimA;
+  for (const k of [...cuts].sort((p, q) => p.a - q.a)) {
+    if (k.a - at > 0.05) out.push({a: at, b: Math.min(k.a, stop)});
+    at = Math.max(at, k.b);
+    if (at >= stop) break;
+  }
+  if (stop - at > 0.05) out.push({a: at, b: trimB >= v.duration ? Infinity : trimB});
+  return out.filter(g => Math.min(g.b, v.duration) - g.a > 0.05);
+}
+const segLen = g => Math.min(g.b, v.duration) - g.a;
+
+function refresh() {
+  const p = cur(), chips = $('chips'), bar = $('bar'), list = $('cuts');
+  chips.replaceChildren(...polys.map((q, i) => {
+    const b = document.createElement('button'), dot = document.createElement('span');
+    dot.style.background = q.col;
+    b.append(dot, String(i + 1));
+    b.classList.toggle('on', i === sel);
+    b.onclick = () => {
+      if (exporting) return;
+      if (drawing) return say('Tap Finish first.');
+      sel = i;
+      refresh();
+    };
+    return b;
+  }));
+  document.querySelectorAll('.who').forEach(w => w.textContent = p ? ` for polygon ${sel + 1}` : '');
+  $('draw').textContent = drawing ? 'Finish' : 'Draw new';
+  $('draw').classList.toggle('on', drawing);
+  $('start').value = fmt(p ? p.start : 0);
+  $('end').value = !p || p.end === Infinity ? '' : fmt(p.end);
+  if (p) {
+    $('col').value = p.col; $('block').value = p.block;
+    $('shade').value = p.shade; $('smooth').value = p.smooth;
+  }
+  $('trimA').value = fmt(trimA);
+  $('trimB').value = trimB === Infinity ? '' : fmt(trimB);
+  $('cutBtn').textContent = cutFrom === null ? 'Start cut here' : `End cut here (from ${fmt(cutFrom)})`;
+  $('cutBtn').classList.toggle('on', cutFrom !== null);
+  $('skip').textContent = skipCuts ? 'Preview: skip cuts' : 'Preview: play all';
+  $('skip').classList.toggle('on', skipCuts);
+  list.replaceChildren(...cuts.map(k => {
+    const row = document.createElement('div'), del = document.createElement('button');
+    row.className = 'cut';
+    for (const end of ['a', 'b']) {
+      const i = document.createElement('input');
+      i.type = 'text';
+      i.value = fmt(k[end]);
+      i.setAttribute('aria-label', end === 'a' ? 'Cut from' : 'Cut to');
+      i.onchange = () => {
+        const n = {...k, [end]: parse(i.value)};
+        if (checkCut(n.a, n.b)) { Object.assign(k, n); say('Cut updated.'); }
+        refresh();
+      };
+      row.append(i);
+    }
+    del.textContent = '✕';
+    del.setAttribute('aria-label', 'Remove cut');
+    del.onclick = () => { cuts = cuts.filter(q => q !== k); refresh(); };
+    row.append(del);
+    return row;
+  }));
+  bar.replaceChildren();
+  $('keep').textContent = '';
+  if (!ready) return;
+  polys.forEach((q, i) => {
+    if (drawing && i === sel) return;
+    const row = document.createElement('div'), fill = document.createElement('i');
+    row.className = 'row' + (i === sel ? ' sel' : '');
+    fill.style.left = pct(q.start) + '%';
+    fill.style.width = pct(q.end) - pct(q.start) + '%';
+    row.append(fill);
+    bar.append(row);
+  });
+  const gone = [...cuts];
+  if (trimA > 0) gone.push({a: 0, b: trimA});
+  if (trimB < v.duration) gone.push({a: trimB, b: v.duration});
+  for (const g of gone) {
+    const b = document.createElement('b');
+    b.style.left = pct(g.a) + '%';
+    b.style.width = pct(g.b) - pct(g.a) + '%';
+    bar.append(b);
+  }
+  const total = segments().reduce((n, g) => n + segLen(g), 0);
+  $('keep').textContent = `Export length ${fmt(total)} of ${fmt(v.duration)}`;
 }
 function setRange(a, b) {
+  const p = cur();
   if (!ready || exporting) return;
-  if (Number.isNaN(a) || Number.isNaN(b)) say('Use seconds or m:ss, such as 12.5 or 1:05.');
+  if (!p || drawing) say(drawing ? 'Tap Finish first.' : 'Draw a polygon first.');
+  else if (Number.isNaN(a) || Number.isNaN(b)) say('Use seconds or m:ss, such as 12.5 or 1:05.');
   else if (a >= v.duration) say('Start must be before the video ends.');
   else if (b <= a) say('End must be after start.');
-  else { start = a; end = b; say('Censor time updated.'); }
-  showRange();
+  else { p.start = a; p.end = b; say('Censor time updated.'); }
+  refresh();
+}
+function setTrim(a, b) {
+  if (!ready || exporting) return;
+  if (Number.isNaN(a) || Number.isNaN(b)) say('Use seconds or m:ss, such as 12.5 or 1:05.');
+  else if (a >= v.duration) say('Trim start must be before the video ends.');
+  else if (b - a < 0.1) say('Trim end must be after trim start.');
+  else { trimA = a; trimB = b >= v.duration ? Infinity : b; say('Trim updated.'); }
+  refresh();
+}
+function checkCut(a, b) {
+  if (Number.isNaN(a) || Number.isNaN(b)) say('Use seconds or m:ss, such as 12.5 or 1:05.');
+  else if (a >= v.duration) say('The cut must start before the video ends.');
+  else if (b <= a) say('The cut must end after it starts.');
+  else return true;
+  return false;
 }
 function reset() {
-  pts = []; keys = []; history = []; start = 0; end = Infinity; drawing = false;
-  $('draw').textContent = 'Draw';
-  $('draw').classList.remove('on');
-  showRange();
+  polys = []; sel = -1; trimA = 0; trimB = Infinity; cuts = []; cutFrom = null; drawing = false;
+  refresh();
 }
+
+// ---- Saving. JSON has no Infinity, so an open end is stored as null. ----
+const open = t => t === Infinity ? null : t;
+function project() {
+  const done = drawing ? polys.filter((p, i) => i !== sel) : polys;
+  return {
+    app: 'polygon-censor', version: 1,
+    video: {name: vfile.name, size: vfile.size, duration: v.duration, width: c.width, height: c.height},
+    trim: {start: trimA, end: open(trimB)}, cuts,
+    polygons: done.map(({hist, ...p}) => ({...p, end: open(p.end)}))
+  };
+}
+function loadProject(d) {
+  const num = (x, lo = 0, hi = Infinity) => {
+    if (typeof x !== 'number' || !(x >= lo && x <= hi)) throw new Error('bad number');
+    return x;
+  };
+  const till = (x, a) => { const e = x === null ? Infinity : num(x); if (e <= a) throw new Error('bad time'); return e; };
+  const xy = q => ({x: num(q.x, -1e6, 1e6), y: num(q.y, -1e6, 1e6)});
+  if (!d || d.app !== 'polygon-censor' || d.version !== 1) throw new Error('not a project');
+  const np = d.polygons.map(p => {
+    if (!/^#[0-9a-f]{6}$/i.test(p.col) || p.pts.length < 3) throw new Error('bad polygon');
+    const start = num(p.start);
+    return {pts: p.pts.map(xy), keys: p.keys.map(k => ({t: num(k.t), ...xy(k)})).sort((a, b) => a.t - b.t),
+      start, end: till(p.end, start), col: p.col, block: num(p.block, 4, 80), shade: num(p.shade, 0, 40),
+      smooth: p.smooth ? '1' : '', hist: []};
+  });
+  const nc = d.cuts.map(k => { const a = num(k.a); return {a, b: till(k.b, a)}; });
+  const ta = num(d.trim.start), tb = till(d.trim.end, ta);
+  polys = np; cuts = nc; trimA = ta; trimB = tb; cutFrom = null; drawing = false;
+  sel = polys.length - 1;
+  refresh();
+}
+function autosave() {
+  if (!ready || !saveKey) return;
+  const p = project(), text = JSON.stringify(p);
+  if (text === lastSaved) return;
+  try {
+    if (p.polygons.length || cuts.length || trimA || trimB !== Infinity) localStorage.setItem(saveKey, text);
+    else localStorage.removeItem(saveKey);
+    lastSaved = text;
+    $('saved').textContent = 'Saved in this browser. Choose the same video again to get it back.';
+  } catch { $('saved').textContent = 'This browser will not store your work. Use Save file to keep it.'; }
+}
+setInterval(autosave, 1000);
+addEventListener('pagehide', autosave);
+document.addEventListener('visibilitychange', () => { if (document.hidden) autosave(); });
+
+function download(blob, name) {
+  const out = URL.createObjectURL(blob), a = document.createElement('a');
+  a.href = out;
+  a.download = name;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(out), 60000);
+}
+$('saveJson').onclick = () => {
+  if (!ready || exporting) return say('Choose a video first.');
+  if (drawing) return say('Tap Finish first.');
+  download(new Blob([JSON.stringify(project(), null, 1)], {type: 'application/json'}),
+    vfile.name.replace(/\.[^.]*$/, '') + '.censor.json');
+  say('Project file saved. It holds your edits, not the video.');
+};
+$('loadJson').onclick = () => {
+  if (!ready || exporting) return say('Choose the video first, then load its project file.');
+  if (drawing) return say('Tap Finish first.');
+  $('jsonFile').click();
+};
+$('jsonFile').onchange = async e => {
+  const f = e.target.files[0];
+  e.target.value = '';
+  if (!f) return;
+  try {
+    const d = JSON.parse(await f.text()), w = d.video || {};
+    if ((w.width !== c.width || w.height !== c.height || Math.abs(w.duration - v.duration) > 0.5) &&
+      !confirm('This project was made for a different video, so shapes and times may not line up. Load it anyway?')) return;
+    if (polys.length && !confirm('Replace your current edits with this project?')) return;
+    loadProject(d);
+    say('Project loaded.');
+  } catch { say('That is not a valid project file.'); }
+};
+$('wipe').onclick = () => {
+  if (!ready || exporting) return;
+  if (confirm('Delete all polygons, trims and cuts for this video?')) { reset(); say('Cleared.'); }
+};
 
 $('file').onchange = e => {
   const f = e.target.files[0];
-  if (!f) return;
+  if (!f || exporting) return;
+  autosave();
   if (url) URL.revokeObjectURL(url);
   ready = false;
+  saveKey = null;
+  vfile = f;
   reset();
   url = URL.createObjectURL(f);
   v.src = url;
@@ -223,41 +449,48 @@ v.onloadeddata = () => {
   v.playbackRate = +$('speed').value;
   ready = true;
   v.currentTime = 0.001;
-  showRange();
-  say('Go to the right moment, then tap Draw.');
-  detectFps();
+  saveKey = `polygon-censor:${vfile.size}:${v.duration.toFixed(2)}`;
+  lastSaved = '';
+  let back = null;
+  try { back = localStorage.getItem(saveKey); } catch {}
+  try { if (back) loadProject(JSON.parse(back)); } catch { back = null; }
+  refresh();
+  say(back ? 'Welcome back. Your earlier edits are restored.' : 'Go to the right moment, then tap Draw new.');
+  detectFps(!!back);
 };
 v.onerror = () => { if (url) say('This browser cannot play that format. Try an H.264 MP4.'); };
 
-function offset(t) {
+function offset(p, t) {
   let a = {t: 0, x: 0, y: 0}, b = null;
-  for (const k of keys) {
+  if (!p) return {x: 0, y: 0};
+  for (const k of p.keys) {
     if (k.t <= t + 0.001) a = k;
     else { b = k; break; }
   }
-  if ($('smooth').value && b) {
-    const p = Math.max(0, (t - a.t) / (b.t - a.t));
-    return {x: a.x + (b.x - a.x) * p, y: a.y + (b.y - a.y) * p};
+  if (p.smooth && b) {
+    const f = Math.max(0, (t - a.t) / (b.t - a.t));
+    return {x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f};
   }
   return {x: a.x, y: a.y};
 }
-const current = () => drawing ? {x: 0, y: 0} : offset(v.currentTime);
+const current = () => offset(cur(), v.currentTime);
+const showing = (p, t) => p.pts.length > 2 && t >= p.start - 0.02 && t < p.end;
 
-function path(o) {
+function path(p, o) {
   ctx.beginPath();
-  pts.forEach((p, i) => ctx[i ? 'lineTo' : 'moveTo'](p.x + o.x, p.y + o.y));
+  p.pts.forEach((q, i) => ctx[i ? 'lineTo' : 'moveTo'](q.x + o.x, q.y + o.y));
 }
-function mask(o) {
-  const n = parseInt($('col').value.slice(1), 16);
+function mask(p, o) {
+  const n = parseInt(p.col.slice(1), 16);
   const rgb = [n >> 16, (n >> 8) & 255, n & 255];
-  const size = +$('block').value, range = +$('shade').value;
-  const xs = pts.map(p => p.x), ys = pts.map(p => p.y);
+  const size = p.block, range = p.shade;
+  const xs = p.pts.map(q => q.x), ys = p.pts.map(q => q.y);
   const x0 = Math.min(...xs), y0 = Math.min(...ys);
   const x1 = Math.max(...xs), y1 = Math.max(...ys);
   ctx.save();
-  path(o);
+  path(p, o);
   ctx.closePath();
-  ctx.fillStyle = $('col').value;
+  ctx.fillStyle = p.col;
   ctx.fill();
   ctx.clip();
   if (range) for (let y = y0, j = 0; y < y1; y += size, j++) {
@@ -271,38 +504,67 @@ function mask(o) {
   }
   ctx.restore();
 }
+function outline(p, o, isSel) {
+  const s = c.width / (c.clientWidth || c.width), isDraft = isSel && drawing;
+  path(p, o);
+  if (!isDraft) ctx.closePath();
+  ctx.strokeStyle = isSel ? '#3f9bff' : '#ffffff99';
+  ctx.lineWidth = 2 * s;
+  ctx.stroke();
+  if (!isSel) return;
+  ctx.fillStyle = '#fff';
+  for (const q of p.pts) {
+    ctx.beginPath();
+    ctx.arc(q.x + o.x, q.y + o.y, 6 * s, 0, 7);
+    ctx.fill();
+  }
+}
+// Draws the video frame with every polygon that is showing at time t.
+function paint(t) {
+  ctx.drawImage(v, 0, 0, c.width, c.height);
+  polys.forEach((p, i) => {
+    if (!(drawing && i === sel) && showing(p, t)) mask(p, offset(p, t));
+  });
+}
 function render() {
   if (!ready) return;
   const t = v.currentTime, o = current();
-  ctx.drawImage(v, 0, 0, c.width, c.height);
-  const visible = !drawing && pts.length > 2 && t >= start - 0.02 && t < end;
-  if (visible) mask(o);
-  if (!exporting && v.paused && pts.length && (drawing || visible)) {
-    const s = c.width / (c.clientWidth || c.width);
-    path(o);
-    if (!drawing) ctx.closePath();
-    ctx.strokeStyle = '#3f9bff';
-    ctx.lineWidth = 2 * s;
-    ctx.stroke();
-    ctx.fillStyle = '#fff';
-    for (const p of pts) {
-      ctx.beginPath();
-      ctx.arc(p.x + o.x, p.y + o.y, 6 * s, 0, 7);
-      ctx.fill();
+  // While exporting, only the export loop paints, so no unwanted frame is recorded.
+  if (!exporting) {
+    paint(t);
+    if (v.paused) polys.forEach((p, i) => {
+      if (i !== sel && showing(p, t)) outline(p, offset(p, t), false);
+    });
+    if (v.paused && cur() && (drawing || showing(cur(), t))) outline(cur(), o, true);
+    if (skipCuts && !v.paused && !v.seeking && fpsNote !== 'detecting') {
+      const segs = segments();
+      if (segs.length && !segs.some(g => t >= g.a - 0.02 && t < g.b)) {
+        const next = segs.find(g => g.a > t);
+        if (next) v.currentTime = next.a; else v.pause();
+      }
     }
   }
   if (!seeking) $('seek').value = t;
   $('time').textContent = fmt(t) + ' / ' + fmt(v.duration);
   $('off').textContent = `Offset ${Math.round(o.x)}, ${Math.round(o.y)}`;
   $('play').textContent = v.paused ? 'Play' : 'Pause';
-  if (exporting) say(`Exporting ${Math.round(t / v.duration * 100)}%. Keep this tab open.`);
+  if (exporting && exportSeg) {
+    const done = exportPos + Math.max(0, t - exportSeg.a);
+    const total = segments().reduce((n, g) => n + segLen(g), 0);
+    say(`Exporting ${Math.min(100, Math.round(done / total * 100))}%. Keep this tab open.`);
+  }
 }
+refresh();
 (function loop() { render(); requestAnimationFrame(loop); })();
 
 function toggle() {
   if (!ready || exporting) return;
   if (drawing) return say('Tap Finish first.');
   if (actx) actx.resume();
+  if (v.paused && skipCuts) {
+    const segs = segments(), last = segs[segs.length - 1];
+    if (last && v.currentTime >= last.b - 0.02) v.currentTime = segs[0].a;
+  }
   if (v.paused) v.play().catch(() => say('Playback was blocked. Tap Play again.'));
   else v.pause();
 }
@@ -338,21 +600,23 @@ c.onpointerdown = e => {
     for (let i = 0; i < d.length; i += 4) for (let k = 0; k < 3; k++) s[k] += d[i + k];
     $('col').value = '#' + s.map(q =>
       Math.round(q / 25).toString(16).padStart(2, '0')).join('');
+    look();
     picking = false;
     $('pick').classList.remove('on');
     return say('Colour picked.');
   }
   const o = current(), reach = 22 * c.width / c.clientWidth;
-  drag = v.paused ? pts.findIndex(q =>
-    Math.hypot(q.x + o.x - p.x, q.y + o.y - p.y) < reach) : -1;
+  const q = cur(), pts = q ? q.pts : [];
+  drag = q && v.paused && (drawing || showing(q, v.currentTime)) ? pts.findIndex(k =>
+    Math.hypot(k.x + o.x - p.x, k.y + o.y - p.y) < reach) : -1;
   if (drag < 0 && drawing) { pts.push(p); drag = pts.length - 1; }
   if (drag >= 0) c.setPointerCapture(e.pointerId);
   else toggle();
 };
 c.onpointermove = e => {
-  if (drag < 0) return;
+  if (drag < 0 || !cur()) return;
   const p = pos(e), o = current();
-  pts[drag] = {x: p.x - o.x, y: p.y - o.y};
+  cur().pts[drag] = {x: p.x - o.x, y: p.y - o.y};
 };
 c.onpointerup = c.onpointercancel = () => drag = -1;
 
@@ -360,29 +624,64 @@ $('draw').onclick = () => {
   if (!ready || exporting) return;
   if (!drawing) {
     v.pause();
-    reset();
+    polys.push({pts: [], keys: [], start: 0, end: Infinity, col: $('col').value,
+      block: +$('block').value, shade: +$('shade').value, smooth: $('smooth').value, hist: []});
+    sel = polys.length - 1;
     drawing = true;
-    $('draw').textContent = 'Finish';
-    $('draw').classList.add('on');
     say('Tap around the area. Drag a point to adjust it.');
   } else {
-    if (pts.length < 3) return say('Add at least 3 points.');
+    const p = cur();
+    if (p.pts.length < 3) return say('Add at least 3 points.');
     drawing = false;
-    start = v.currentTime;
-    keys = [{t: start, x: 0, y: 0}];
-    $('draw').textContent = 'Redraw';
-    $('draw').classList.remove('on');
-    showRange();
-    say('Censor starts here. Set an end time, or play and nudge.');
+    p.start = v.currentTime;
+    p.keys = [{t: p.start, x: 0, y: 0}];
+    say(`Polygon ${sel + 1} starts here. Set an end time, or play and nudge.`);
   }
+  refresh();
 };
-$('undoPt').onclick = () => { if (drawing) pts.pop(); };
-$('clear').onclick = reset;
-$('start').onchange = e => setRange(parse(e.target.value), end);
+$('undoPt').onclick = () => { if (drawing) cur().pts.pop(); };
+$('clear').onclick = () => {
+  if (exporting || !cur()) return;
+  if (!drawing && !confirm(`Delete polygon ${sel + 1} and its nudges?`)) return;
+  polys.splice(sel, 1);
+  sel = Math.min(sel, polys.length - 1);
+  drawing = false;
+  refresh();
+};
+const curStart = () => cur() ? cur().start : 0, curEnd = () => cur() ? cur().end : Infinity;
+$('start').onchange = e => setRange(parse(e.target.value), curEnd());
 $('end').onchange = e =>
-  setRange(start, e.target.value.trim() ? parse(e.target.value) : Infinity);
-$('startNow').onclick = () => setRange(v.currentTime, end);
-$('endNow').onclick = () => setRange(start, v.currentTime);
+  setRange(curStart(), e.target.value.trim() ? parse(e.target.value) : Infinity);
+$('startNow').onclick = () => setRange(v.currentTime, curEnd());
+$('endNow').onclick = () => setRange(curStart(), v.currentTime);
+
+$('trimA').onchange = e => setTrim(e.target.value.trim() ? parse(e.target.value) : 0, trimB);
+$('trimB').onchange = e => setTrim(trimA, e.target.value.trim() ? parse(e.target.value) : Infinity);
+$('trimANow').onclick = () => setTrim(v.currentTime, trimB);
+$('trimBNow').onclick = () => setTrim(trimA, v.currentTime);
+$('skip').onclick = () => { skipCuts = !skipCuts; refresh(); };
+$('cutBtn').onclick = () => {
+  if (!ready || exporting) return;
+  if (cutFrom === null) {
+    cutFrom = v.currentTime;
+    say('Go to where the cut should end, then tap End cut here.');
+  } else {
+    const a = Math.min(cutFrom, v.currentTime), b = Math.max(cutFrom, v.currentTime);
+    cutFrom = null;
+    if (b - a < 0.01) say('Cut cancelled.');
+    else { cuts.push({a, b}); cuts.sort((p, q) => p.a - q.a); say('Cut added.'); }
+  }
+  refresh();
+};
+function look() {
+  const p = cur();
+  if (!p) return;
+  p.col = $('col').value; p.block = +$('block').value;
+  p.shade = +$('shade').value; p.smooth = $('smooth').value;
+  const dot = $('chips').children[sel];
+  if (dot) dot.firstChild.style.background = p.col;
+}
+for (const id of ['col', 'block', 'shade', 'smooth']) $(id).addEventListener('input', look);
 $('pick').onclick = () => {
   if (!ready) return;
   v.pause();
@@ -392,15 +691,16 @@ $('pick').onclick = () => {
 };
 
 function nudge(x, y, first = true) {
-  if (exporting || drawing || pts.length < 3) return;
+  const p = cur();
+  if (exporting || drawing || !p) return;
   const t = v.currentTime;
-  if (t < start - 0.02 || t >= end) return say('Move to a time when the censor is showing.');
-  const step = Math.max(1, +$('step').value || 1), o = offset(t);
-  if (first) history.push(JSON.stringify(keys));
+  if (!showing(p, t)) return say(`Move to a time when polygon ${sel + 1} is showing.`);
+  const step = Math.max(1, +$('step').value || 1), o = offset(p, t);
+  if (first) p.hist.push(JSON.stringify(p.keys));
   const next = {x: o.x + x * step, y: o.y + y * step};
-  const k = keys.find(q => Math.abs(q.t - t) < 0.015);
+  const k = p.keys.find(q => Math.abs(q.t - t) < 0.015);
   if (k) Object.assign(k, next);
-  else { keys.push({t, ...next}); keys.sort((a, b) => a.t - b.t); }
+  else { p.keys.push({t, ...next}); p.keys.sort((a, b) => a.t - b.t); }
 }
 document.querySelectorAll('[data-x]').forEach(b => {
   let wait, rep;
@@ -414,7 +714,7 @@ document.querySelectorAll('[data-x]').forEach(b => {
   b.onpointerup = b.onpointerleave = b.onpointercancel = stop;
   b.oncontextmenu = e => e.preventDefault();
 });
-$('undoN').onclick = () => { if (history.length) keys = JSON.parse(history.pop()); };
+$('undoN').onclick = () => { const p = cur(); if (p && p.hist.length) p.keys = JSON.parse(p.hist.pop()); };
 
 addEventListener('keydown', e => {
   if (/INPUT|SELECT/.test(e.target.tagName)) return;
@@ -423,15 +723,19 @@ addEventListener('keydown', e => {
   if (e.code === 'Space') { e.preventDefault(); toggle(); }
 });
 
-$('cancel').onclick = () => { if (stopExport) stopExport(true); };
+$('cancel').onclick = () => { if (stopExport) stopExport(); };
 $('export').onclick = async () => {
   if (!ready || exporting) return;
-  if (drawing || pts.length < 3) return say('Draw and finish a polygon first.');
+  if (drawing) return say('Tap Finish first.');
+  if (!polys.length && !cuts.length && !trimA && trimB === Infinity) return say('Draw a polygon, trim or cut first.');
+  const segs = segments();
+  if (!segs.length) return say('Your trims and cuts remove the whole video.');
   if (!window.MediaRecorder || !c.captureStream) return say('This browser cannot export. Try Chrome.');
   const controls = [...document.querySelectorAll('button,input,select')];
-  let stream, audio, visibility, ended, lock, cancelled = false, result = '';
+  let stream, audio, visibility, lock, cancelled = false, result = '';
   try {
     v.pause();
+    fpsRun++; // stop any frame rate check still running
     exporting = true;
     controls.forEach(b => b.disabled = true);
     if (!actx) {
@@ -461,91 +765,119 @@ $('export').onclick = async () => {
       rec.onerror = () => fail(new Error('recording error'));
     });
     v.playbackRate = 1;
-    if (v.currentTime !== 0) await new Promise(ok => {
-      const fin = () => { v.removeEventListener('seeked', fin); ok(); };
-      v.addEventListener('seeked', fin);
-      v.currentTime = 0;
-      setTimeout(fin, 3000);
-    });
-    render();
-    let tail = null;
-    stopExport = c => { cancelled = !!c; clearTimeout(tail); if (rec.state !== 'inactive') rec.stop(); };
-    ended = () => {
-      // hold the final frame briefly so the end of the clip is not cut off
-      tail = setTimeout(() => {
-        render();
-        if (useManual && rec.state === 'recording') vtrack.requestFrame();
-        if (rec.state !== 'inactive') rec.stop();
-      }, 100);
-    };
-    v.addEventListener('ended', ended);
-    let started = false, guard = null;
-    const begin = () => {
-      if (started) return;
-      started = true;
-      clearTimeout(guard);
-      render();
-      rec.start(1000);
-      if (useManual) vtrack.requestFrame();
-      $('cancel').disabled = false;
-    };
-    const pump = () => {
-      if (!exporting) return;
-      begin();
-      if (useManual && rec.state === 'recording') { render(); vtrack.requestFrame(); }
-      if (!v.ended && !v.paused) {
-        if (v.requestVideoFrameCallback) v.requestVideoFrameCallback(pump); else requestAnimationFrame(pump);
-      } else if (!v.ended) {
-        v.addEventListener('play', () => pump(), {once: true});
+    v.muted = false;
+
+    // While the tab is hidden, hold both playback and recording.
+    let held = document.hidden, wasPlaying = false, recHeld = false, wake = [];
+    visibility = () => {
+      if (rec.state === 'inactive' && !exporting) return;
+      if (document.hidden) {
+        held = true;
+        wasPlaying = !v.paused;
+        v.pause();
+        if (rec.state === 'recording') { rec.pause(); recHeld = true; }
+      } else {
+        held = false;
+        actx.resume();
+        if (recHeld && rec.state === 'paused') rec.resume();
+        recHeld = false;
+        if (wasPlaying) v.play();
+        wasPlaying = false;
+        wake.splice(0).forEach(f => f());
       }
     };
-    const onPlaying = () => {
-      if (v.requestVideoFrameCallback) v.requestVideoFrameCallback(pump); else requestAnimationFrame(pump);
-    };
-    v.addEventListener('playing', onPlaying, {once: true});
-    // Fallback: if no frame is reported, start as the original version did.
-    guard = setTimeout(begin, 1500);
-    visibility = () => {
-      if (rec.state === 'inactive') return;
-      if (document.hidden) { v.pause(); if (rec.state === 'recording') rec.pause(); }
-      else { if (rec.state === 'paused') rec.resume(); actx.resume(); v.play(); }
-    };
     document.addEventListener('visibilitychange', visibility);
-    try {
-      await v.play();
-      await stopped;
-    } finally {
-      v.removeEventListener('playing', onPlaying);
-      clearTimeout(guard);
-      clearTimeout(tail);
+    const shown = () => held ? new Promise(ok => wake.push(ok)) : null;
+    const goTo = t => new Promise(ok => {
+      if (!v.seeking && Math.abs(v.currentTime - t) < 1e-4) return ok();
+      let timer;
+      const fin = () => { v.removeEventListener('seeked', fin); clearTimeout(timer); ok(); };
+      v.addEventListener('seeked', fin);
+      v.currentTime = t;
+      timer = setTimeout(fin, 5000);
+    });
+
+    let endSegment = null;
+    stopExport = () => { cancelled = true; if (endSegment) endSegment(); };
+    $('cancel').disabled = false;
+
+    // A frame is judged by the last instant it is on screen, so a nudge or start time
+    // set anywhere within a frame applies to that same frame in the export.
+    const frame = t => { paint(t); if (useManual && rec.state === 'recording') vtrack.requestFrame(); };
+    const playSegment = seg => new Promise((ok, fail) => {
+      let finished = false, begun = false, guard, tail, last = seg.a;
+      const next = () => v.requestVideoFrameCallback
+        ? v.requestVideoFrameCallback(pump) : requestAnimationFrame(pump);
+      const begin = () => {
+        if (begun || finished || held) return;
+        begun = true;
+        clearTimeout(guard);
+        if (rec.state === 'inactive') rec.start(1000);
+        else if (rec.state === 'paused') rec.resume();
+      };
+      const finish = () => {
+        if (finished) return;
+        finished = true;
+        endSegment = null;
+        clearTimeout(guard);
+        clearTimeout(tail);
+        v.removeEventListener('ended', atEnd);
+        if (rec.state === 'recording') rec.pause();
+        v.pause();
+        ok();
+      };
+      const pump = (now, meta) => {
+        if (finished) return;
+        if (held || v.paused && !v.ended) return next();
+        const t = meta ? meta.mediaTime : v.currentTime;
+        if (t + 0.5 / fps >= seg.b - 1e-3) return finish();
+        last = meta ? t + 1 / fps - 0.001 : t;
+        paint(last);
+        begin();
+        frame(last);
+        next();
+      };
+      // Hold the final frame briefly so the end of the clip is not cut off.
+      const atEnd = () => { tail = setTimeout(() => { frame(last); finish(); }, 100); };
+      endSegment = finish;
+      v.addEventListener('ended', atEnd);
+      next();
+      guard = setTimeout(() => { paint(v.currentTime); begin(); }, 1500);
+      v.play().catch(e => { if (!finished && !held) { finish(); fail(e); } });
+    });
+    for (const seg of segs) {
+      await goTo(seg.a);
+      await shown();
+      if (cancelled) break;
+      exportSeg = seg;
+      await playSegment(seg);
+      exportPos += segLen(seg);
+      if (cancelled) break;
     }
+    if (rec.state !== 'inactive') { rec.stop(); await stopped; }
     if (cancelled) result = 'Export cancelled.';
     else {
-      const out = URL.createObjectURL(new Blob(chunks, {type: rec.mimeType}));
-      const a = document.createElement('a');
-      a.href = out;
-      a.download = 'censored.' + (rec.mimeType.includes('mp4') ? 'mp4' : 'webm');
-      document.body.append(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(out), 60000);
+      download(new Blob(chunks, {type: rec.mimeType}),
+        'censored.' + (rec.mimeType.includes('mp4') ? 'mp4' : 'webm'));
       result = 'Done. Check your downloads.';
     }
   } catch (err) {
     result = 'Export failed: ' + (err.message || 'unknown error');
   } finally {
     v.pause();
-    if (ended) v.removeEventListener('ended', ended);
     if (visibility) document.removeEventListener('visibilitychange', visibility);
     fpsRun++;
     if (audio) src.disconnect(audio);
     if (stream) stream.getTracks().forEach(t => t.stop());
     if (lock) lock.release();
     stopExport = null;
+    exportSeg = null;
+    exportPos = 0;
     exporting = false;
     v.playbackRate = +$('speed').value;
     controls.forEach(b => b.disabled = false);
     $('cancel').disabled = true;
+    refresh();
     say(result);
   }
 };
